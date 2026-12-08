@@ -1,7 +1,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const startScreen=$('startScreen'), lobbyScreen=$('lobbyScreen'), characterScreen=$('characterScreen'), mapScreen=$('mapScreen');
-  const treasureGameModal=$('treasureGameModal'),treasureRuleStage=$('treasureRuleStage'),treasureRuleCountdown=$('treasureRuleCountdown'),treasurePlayStage=$('treasurePlayStage'),treasurePlayImage=$('treasurePlayImage'),treasureHotspots=$('treasureHotspots'),treasurePromptGrid=$('treasurePromptGrid'),treasureTimerText=$('treasureTimerText'),treasureProgressText=$('treasureProgressText'),treasureScoreText=$('treasureScoreText'),treasureModeText=$('treasureModeText'),treasurePlayerText=$('treasurePlayerText'),treasureCountdownOverlay=$('treasureCountdownOverlay'),treasureResultStage=$('treasureResultStage'),treasureResultRows=$('treasureResultRows'),treasureContinueButton=$('treasureContinueButton'),treasureCanvas=$('treasureCanvas');
+  const treasureGameModal=$('treasureGameModal'),treasureRuleStage=$('treasureRuleStage'),treasureRuleCountdown=$('treasureRuleCountdown'),treasurePlayStage=$('treasurePlayStage'),treasurePlayImage=$('treasurePlayImage'),treasureHotspots=$('treasureHotspots'),treasurePromptGrid=$('treasurePromptGrid'),treasureTimerText=$('treasureTimerText'),treasureProgressText=$('treasureProgressText'),treasureScoreText=$('treasureScoreText'),treasureModeText=$('treasureModeText'),treasurePlayerText=$('treasurePlayerText'),treasureCountdownOverlay=$('treasureCountdownOverlay'),treasureResultStage=$('treasureResultStage'),treasureResultRows=$('treasureResultRows'),treasureContinueButton=$('treasureContinueButton'),treasureCanvas=$('treasureCanvas'),treasureConnectionStatus=$('treasureConnectionStatus');
   const entryGateModal=$('entryGateModal'), entryGateForm=$('entryGateForm'), entryGatePassword=$('entryGatePassword'), entryGateError=$('entryGateError');
   const startButton=$('startButton'), confirmButton=$('confirmCharacter'), characterArtwork=$('characterArtwork'), characterStatsOverlay=$('characterStatsOverlay'), battleStartButton=$('battleStartButton'), readyStatus=$('readyStatus');
   const selfLifeHearts=$('selfLifeHearts'), gameOverModal=$('gameOverModal'), gameOverRankings=$('gameOverRankings'), gameOverReason=$('gameOverReason');
@@ -667,6 +667,8 @@
 
   // Live online game: Supabase Presence identifies each selected character; Broadcast keeps the board snapshot in sync.
   let onlineGameChannel=null, onlineGameRoomId=null, onlineGameRoster=[], applyingOnlineState=false, onlinePlayerName='冒險者';
+  let onlineGameChannelStatus='CLOSED',onlineGameReconnectTimer=null,onlineGameReconnectAttempt=0,onlineGameReconnectInProgress=false;
+  let treasurePendingProgressPayload=null,treasureProgressRetryTimer=null,treasureProgressRetryAttempt=0;
   let onlineCoinEventsQueue=[], onlineCoinEventSeq=0, outgoingOnlineStateRevision=0, lastRemoteDuelResultId=null;
   let npcAutoTimer=null,npcAutoLastKey='',npcAutoAttempts=0,npcAutoWatchdog=null,npcAutoRunningKey='',npcAutoStartedAt=0;
   const ACTIVE_ROOM_STORAGE_KEY='fantasyActiveRoomNo';
@@ -968,8 +970,10 @@
   }
   function applyOnlineState(payload,force=false){
     if(!payload||payload.roomId!==onlineGameRoomId||(!force&&payload.sender===lobbyClientId)||!Array.isArray(payload.players))return;
+    const authoritativeHostId=onlineGameRoster.find(member=>member.isHost)?.clientId;
+    const senderIsHost=!!authoritativeHostId&&payload.sender===authoritativeHostId;
     if(!force&&onlineGameChannel&&payload.sender){
-      const hostId=onlineGameRoster.find(member=>member.isHost)?.clientId;
+      const hostId=authoritativeHostId;
       const activeBefore=players[currentPlayer]?.onlineClientId;
       // Always accept the host's authoritative NPC/game-over snapshots. Non-host snapshots
       // are accepted only from the player who owned the turn at the time, preventing delayed
@@ -1005,7 +1009,7 @@
       window.setMapTime(night?'night':'day');if(payload.rollText&&rollResult)rollResult.textContent=payload.rollText;
       onlineDuelResult=payload.duelResult||onlineDuelResult;
       applyOnlineDuelSnapshot(payload.duel||null,payload.duelResult||null);
-      if(payload.treasureGame)applyTreasureGameSnapshot(payload.treasureGame);
+      if(payload.treasureGame)applyTreasureGameSnapshot(payload.treasureGame,{allowNewSession:force||senderIsHost,senderIsHost});
       processOnlineCoinEvents(payload.coinEvents);
       if(gameStarted){battleStartButton.classList.add('is-hidden');readyStatus.textContent='戰鬥進行中｜已同步線上狀態';}
       renderPlayers();updateTurnUI();
@@ -1014,7 +1018,7 @@
         if(pauseTimer)clearTimeout(pauseTimer);if(pauseInterval)clearInterval(pauseInterval);pauseOverlay.classList.add('is-hidden');
         renderGameOverSummary();updateTurnUI();
       }
-      if(gameStarted&&players[currentPlayer]?.controlType==='local'&&!duelState)startTurnCountdown();else clearCountdown();
+      if(gameStarted&&players[currentPlayer]?.controlType==='local'&&!duelState&&!treasureGame)startTurnCountdown();else clearCountdown();
     }finally{applyingOnlineState=false;}
     if(payload.duel&&lobbyIsHost){const d=payload.duel;const l=players.find(p=>p.onlineClientId===d.leftId),r=players.find(p=>p.onlineClientId===d.rightId);if((l&&l.hp<=0)||(r&&r.hp<=0)){setTimeout(()=>{if(duelState&&!duelFinishing)finishDuel();},0);}}
     // Critical for mixed human/NPC rooms: remote clients publish the turn change,
@@ -1033,20 +1037,94 @@
     onlineGameChannel.on('broadcast',{event:'game-start'},({payload})=>{if(payload?.roomId===onlineGameRoomId){applyOnlineState(payload.state);}});
     onlineGameChannel.on('broadcast',{event:'game-over'},({payload})=>{if(payload?.roomId===onlineGameRoomId)applyOnlineState(payload);});
     onlineGameChannel.on('broadcast',{event:'treasure-start-request'},({payload})=>{if(lobbyIsHost&&payload?.roomId===onlineGameRoomId)hostStartTreasureGame(payload);});
-    onlineGameChannel.on('broadcast',{event:'treasure-start'},({payload})=>{if(payload?.roomId===onlineGameRoomId)applyTreasureGameSnapshot(payload.game);});
+    onlineGameChannel.on('broadcast',{event:'treasure-start'},({payload})=>{if(payload?.roomId===onlineGameRoomId)applyTreasureGameSnapshot(payload.game,{allowNewSession:true,senderIsHost:true});});
     onlineGameChannel.on('broadcast',{event:'treasure-progress'},({payload})=>{if(payload?.roomId===onlineGameRoomId)handleTreasureProgress(payload);});
+    onlineGameChannel.on('broadcast',{event:'treasure-progress-ack'},({payload})=>{if(payload?.roomId===onlineGameRoomId)handleTreasureProgressAck(payload);});
+    onlineGameChannel.on('broadcast',{event:'treasure-sync-request'},({payload})=>{if(lobbyIsHost&&payload?.roomId===onlineGameRoomId)void publishTreasureSyncState();});
+    onlineGameChannel.on('broadcast',{event:'treasure-sync-state'},({payload})=>{if(payload?.roomId===onlineGameRoomId){if(payload.state)applyOnlineState(payload.state,true);if(payload.game)applyTreasureGameSnapshot(payload.game,{allowNewSession:true,senderIsHost:true});}});
     onlineGameChannel.on('broadcast',{event:'treasure-finish-request'},({payload})=>{
       if(lobbyIsHost&&payload?.roomId===onlineGameRoomId&&treasureGame&&payload.gameId===treasureGame.id)void finalizeTreasureGame();
     });
     onlineGameChannel.on('broadcast',{event:'treasure-finish'},({payload})=>{if(payload?.roomId===onlineGameRoomId)handleTreasureFinish(payload);});
-    await new Promise((resolve,reject)=>{let settled=false;const timer=setTimeout(()=>{if(!settled){settled=true;reject(new Error('即時房間連線逾時，請重新整理再試。'));}},12000);onlineGameChannel.subscribe(async status=>{
-      if(status==='SUBSCRIBED'&&!settled){settled=true;clearTimeout(timer);try{await onlineGameChannel.track({clientId:lobbyClientId,playerName:onlinePlayerName,characterId:selectedCharacter,isHost:lobbyIsHost,joinedAt:Date.now()});resolve();}catch(e){reject(e);}}
-      else if((status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED')&&!settled){settled=true;clearTimeout(timer);reject(new Error('Supabase 即時頻道連線失敗。'));}
-    });});
+    const channelForConnection=onlineGameChannel;
+    await new Promise((resolve,reject)=>{
+      let settled=false,everSubscribed=false;
+      const timer=setTimeout(()=>{if(!settled){settled=true;reject(new Error('即時房間連線逾時，請重新整理再試。'));}},12000);
+      channelForConnection.subscribe(async (status,err)=>{
+        if(onlineGameChannel!==channelForConnection)return;
+        onlineGameChannelStatus=status;
+        if(status==='SUBSCRIBED'){
+          const isReconnect=everSubscribed;everSubscribed=true;
+          if(onlineGameReconnectTimer){clearTimeout(onlineGameReconnectTimer);onlineGameReconnectTimer=null;}
+          onlineGameReconnectAttempt=0;
+          try{
+            await channelForConnection.track({clientId:lobbyClientId,playerName:onlinePlayerName,characterId:selectedCharacter,isHost:lobbyIsHost,joinedAt:Date.now()});
+          }catch(trackError){console.warn('重新登記線上玩家狀態失敗',trackError);}
+          if(!settled){settled=true;clearTimeout(timer);resolve();}
+          else if(isReconnect){
+            setTreasureConnectionStatus('多人連線已恢復，正在同步遊戲資料…','warning');
+            void recoverTreasureAfterReconnect();
+          }
+        }else if(status==='CHANNEL_ERROR'||status==='TIMED_OUT'||status==='CLOSED'){
+          console.warn('Supabase 即時頻道狀態異常',status,err||'');
+          setTreasureConnectionStatus('多人同步中斷，正在嘗試重新連線…','warning');
+          if(!settled){settled=true;clearTimeout(timer);reject(new Error(`Supabase 即時頻道連線失敗：${status}`));}
+          else scheduleOnlineGameReconnect(status);
+        }
+      });
+    });
     ensureOnlineRoster();
+    setTreasureConnectionStatus('', 'success');
     try{const saved=await rpcWithSession('fantasy_load_game_state',{p_room_no:activeRoomIndex,p_client_id:lobbyClientId});if(saved?.game_state?.gameStarted)applyOnlineState(saved.game_state,true);}catch(e){console.warn('載入既有遊戲狀態失敗',e);}
     if(gameStarted)scheduleNpcTurnIfAuthority();
     return true;
+  }
+  function setTreasureConnectionStatus(message,kind='hidden'){
+    if(!treasureConnectionStatus)return;
+    treasureConnectionStatus.textContent=message||'';
+    treasureConnectionStatus.classList.toggle('is-hidden',!message);
+    treasureConnectionStatus.classList.toggle('is-warning',kind==='warning');
+    treasureConnectionStatus.classList.toggle('is-success',kind==='success');
+  }
+  async function sendOnlineBroadcast(event,payload){
+    const channel=onlineGameChannel;
+    if(!channel||onlineGameChannelStatus!=='SUBSCRIBED')return false;
+    try{
+      const result=await channel.send({type:'broadcast',event,payload});
+      if(result==='error'||result?.status==='error'){
+        console.warn(`Realtime Broadcast ${event} 回傳錯誤`,result);return false;
+      }
+      return true;
+    }catch(error){console.warn(`Realtime Broadcast ${event} 失敗`,error);return false;}
+  }
+  function scheduleOnlineGameReconnect(reason='connection lost'){
+    if(onlineGameReconnectTimer||onlineGameReconnectInProgress||!onlineGameRoomId)return;
+    const delays=[2000,5000,10000,15000],delay=delays[Math.min(onlineGameReconnectAttempt,delays.length-1)];
+    onlineGameReconnectAttempt++;
+    onlineGameReconnectTimer=setTimeout(async()=>{
+      onlineGameReconnectTimer=null;
+      if(onlineGameChannelStatus==='SUBSCRIBED')return;
+      onlineGameReconnectInProgress=true;
+      try{
+        console.warn('正在重新建立遊戲即時連線',reason);
+        await connectOnlineGame();
+        onlineGameReconnectAttempt=0;
+        await recoverTreasureAfterReconnect();
+      }catch(error){
+        console.warn('遊戲即時連線恢復失敗，稍後重試',error);
+        onlineGameReconnectInProgress=false;
+        scheduleOnlineGameReconnect('reconnect attempt failed');
+      }finally{onlineGameReconnectInProgress=false;}
+    },delay);
+  }
+  async function recoverTreasureAfterReconnect(){
+    if(!onlineGameChannel||onlineGameChannelStatus!=='SUBSCRIBED')return;
+    if(treasurePendingProgressPayload)void transmitTreasureProgress();
+    if(treasureGame&&!treasureGame.finished){
+      if(lobbyIsHost)await publishTreasureSyncState();
+      else await sendOnlineBroadcast('treasure-sync-request',{roomId:onlineGameRoomId,gameId:treasureGame.id,clientId:lobbyClientId});
+    }else if(lobbyIsHost){void publishOnlineState();}
+    setTreasureConnectionStatus('', 'success');
   }
   function roomCardMessage(message){$('lobbyInfoTitle').textContent='房間提示';$('lobbyInfoText').textContent=message;lobbyInfoModal.classList.remove('is-hidden');}
   function hasLiveHumanMember(room){
@@ -1579,36 +1657,73 @@
       initiatorId:treasurePlayerId(triggerPlayer),ruleStartedAt:now,rulesEndsAt:now+10000,playAt:now+13000,endsAt:now+88000,
       finished:false,rankings:null,rewardsApplied:false,revision:1};
   }
-  function showTreasureModal(){if(!treasureGameModal)return;treasureGameModal.classList.remove('is-hidden');if(treasureUiGameId!==treasureGame?.id){treasureUiGameId=treasureGame?.id;treasureRenderSignature='';treasureRuleStage.classList.remove('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.add('is-hidden');}treasurePreloadHitMasks();startTreasureClock();}
+  function treasureSessionIsValid(session){
+    if(!session||typeof session.id!=='string'||!['01','02','03'].includes(String(session.mode)))return false;
+    const catalog=treasureCatalog[String(session.mode)]||[];
+    const order=session.targetOrder;
+    const times=[session.ruleStartedAt,session.rulesEndsAt,session.playAt,session.endsAt].map(Number);
+    return Array.isArray(order)&&order.length===25&&new Set(order).size===25&&order.every(id=>catalog.some(item=>item.id===id))&&times.every(Number.isFinite)&&session.rulesEndsAt>=session.ruleStartedAt&&session.playAt>=session.rulesEndsAt&&session.endsAt>session.playAt&&session.playerScores&&typeof session.playerScores==='object';
+  }
+  function showTreasureModal(){
+    if(!treasureGameModal)return;
+    treasureGameModal.classList.remove('is-hidden');
+    if(treasureUiGameId!==treasureGame?.id){treasureUiGameId=treasureGame?.id;treasureRenderSignature='';treasureRuleStage.classList.remove('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.add('is-hidden');}
+    treasurePreloadHitMasks();
+    if(!treasureClock)startTreasureClock();
+  }
   function hideTreasureModal(){if(treasureGameModal)treasureGameModal.classList.add('is-hidden');if(treasureClock){clearInterval(treasureClock);treasureClock=null;}if(treasureNpcTimer){clearTimeout(treasureNpcTimer);treasureNpcTimer=null;}}
-  function applyTreasureGameSnapshot(incoming){
-    if(!incoming||incoming.roomId!==onlineGameRoomId)return;
+  function applyTreasureGameSnapshot(incoming,options={}){
+    if(!incoming||incoming.roomId!==onlineGameRoomId)return false;
+    if(!treasureSessionIsValid(incoming)){
+      console.warn('收到不完整的尋寶同步資料，保留目前有效狀態',incoming);
+      setTreasureConnectionStatus('尋寶資料正在重新同步，請稍候…','warning');
+      if(onlineGameChannel&&!lobbyIsHost)void sendOnlineBroadcast('treasure-sync-request',{roomId:onlineGameRoomId,gameId:treasureGame?.id||null,clientId:lobbyClientId});
+      return false;
+    }
+    if(treasureGame&&treasureGame.id!==incoming.id&&!options.allowNewSession&&!options.senderIsHost){
+      console.warn('忽略非房主傳來的不同尋寶場次快照',incoming.id,treasureGame.id);
+      return false;
+    }
     if(treasureGame&&treasureGame.id===incoming.id){
-      const current=treasureGame,merged=cloneTreasure(incoming);merged.playerScores=merged.playerScores||{};
+      const current=treasureGame,merged={...current,...cloneTreasure(incoming)};
+      // Session identity, scene, target order and clock are immutable for a given game id.
+      ['roomId','id','mode','targetOrder','initiatorId','ruleStartedAt','rulesEndsAt','playAt','endsAt'].forEach(key=>{
+        if(current[key]!==undefined&&current[key]!==null)merged[key]=cloneTreasure(current[key]);
+      });
+      merged.playerScores={...(incoming.playerScores||{})};
       Object.entries(current.playerScores||{}).forEach(([id,p])=>{const q=merged.playerScores[id];if(!q||Number(p.revision||0)>Number(q.revision||0))merged.playerScores[id]=cloneTreasure(p);});
-      if(Number(current.revision||0)>Number(merged.revision||0))merged.revision=current.revision;
+      merged.revision=Math.max(Number(current.revision)||0,Number(incoming.revision)||0);
       // A delayed pre-finish snapshot must never reopen a completed treasure game.
       if(current.finished){merged.finished=true;merged.finishedAt=current.finishedAt||merged.finishedAt;merged.rankings=current.rankings||merged.rankings;merged.rewardsApplied=!!(current.rewardsApplied||merged.rewardsApplied);}
       treasureGame=merged;
     }else treasureGame=cloneTreasure(incoming);
-    if(treasureGame.finished){treasureFinishBusy=false;busy=true;showTreasureResults();}else{busy=true;showTreasureModal();}
+    if(treasureGame.finished){treasureFinishBusy=false;busy=true;showTreasureResults();}
+    else{busy=true;showTreasureModal();}
+    return true;
   }
   function startTreasureGame(triggerPlayer){
     busy=true;updateTurnUI();const waiting=new Promise(resolve=>{treasureGameResolve=resolve;});
     if(!onlineGameChannel||!onlineGameRoomId){treasureGame=treasureCreateSession(triggerPlayer);showTreasureModal();scheduleTreasureNpc();}
     else if(lobbyIsHost)void hostStartTreasureGame({roomId:onlineGameRoomId,clientId:lobbyClientId,triggerId:treasurePlayerId(triggerPlayer)});
-    else onlineGameChannel.send({type:'broadcast',event:'treasure-start-request',payload:{roomId:onlineGameRoomId,clientId:lobbyClientId,triggerId:treasurePlayerId(triggerPlayer)}}).catch(error=>console.warn('尋寶啟動請求失敗',error));
+    else void sendOnlineBroadcast('treasure-start-request',{roomId:onlineGameRoomId,clientId:lobbyClientId,triggerId:treasurePlayerId(triggerPlayer)});
     return waiting;
   }
   async function hostStartTreasureGame(request){
     if(!lobbyIsHost||!onlineGameChannel||!onlineGameRoomId||(treasureGame&&!treasureGame.finished))return;
     const trigger=players.find(p=>treasurePlayerId(p)===request?.triggerId)||players[currentPlayer];treasureGame=treasureCreateSession(trigger);
-    busy=true;updateTurnUI();showTreasureModal();await onlineGameChannel.send({type:'broadcast',event:'treasure-start',payload:{roomId:onlineGameRoomId,game:cloneTreasure(treasureGame)}});await publishOnlineState();scheduleTreasureNpc();
+    busy=true;updateTurnUI();showTreasureModal();await sendOnlineBroadcast('treasure-start',{roomId:onlineGameRoomId,game:cloneTreasure(treasureGame)});await publishOnlineState();scheduleTreasureNpc();
   }
   function startTreasureClock(){
     if(treasureClock)clearInterval(treasureClock);
     treasureClock=setInterval(()=>{
       if(!treasureGame||treasureGame.finished){if(treasureClock){clearInterval(treasureClock);treasureClock=null;}return;}
+      if(!treasureSessionIsValid(treasureGame)){
+        treasureRuleStage.classList.add('is-hidden');treasurePlayStage.classList.remove('is-hidden');treasureResultStage.classList.add('is-hidden');
+        treasureModeText.textContent='找找看資料同步中';treasurePlayerText.textContent='正在重新連線房主…';treasureTimerText.textContent='同步中…';
+        treasurePromptGrid.innerHTML='<div class="treasure-sync-placeholder">正在重新取得物件清單，請稍候…</div>';
+        if(onlineGameChannel&&!lobbyIsHost&&Date.now()-treasureFinishRequestAt>3000){treasureFinishRequestAt=Date.now();void sendOnlineBroadcast('treasure-sync-request',{roomId:onlineGameRoomId,gameId:treasureGame.id,clientId:lobbyClientId});}
+        return;
+      }
       const now=Date.now();
       if(now<treasureGame.rulesEndsAt){treasureRuleStage.classList.remove('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.add('is-hidden');treasureRuleCountdown.textContent=String(Math.max(1,Math.ceil((treasureGame.rulesEndsAt-now)/1000)));return;}
       treasureRuleStage.classList.add('is-hidden');treasurePlayStage.classList.remove('is-hidden');treasureResultStage.classList.add('is-hidden');treasureModeText.textContent=`${treasureGame.mode}｜${treasureModeLabels[treasureGame.mode]}`;
@@ -1631,7 +1746,7 @@
         if(isTreasureAuthority()&&(allDone||timeExpired)&&!treasureFinishBusy)void finalizeTreasureGame();
         else if(!isTreasureAuthority()&&(allDone||timeExpired)&&onlineGameChannel&&now-treasureFinishRequestAt>=2500){
           treasureFinishRequestAt=now;
-          onlineGameChannel.send({type:'broadcast',event:'treasure-finish-request',payload:{roomId:onlineGameRoomId,gameId:treasureGame.id,clientId:lobbyClientId}}).catch(error=>console.warn('尋寶結算請求未送達，將重試',error));
+          void sendOnlineBroadcast('treasure-finish-request',{roomId:onlineGameRoomId,gameId:treasureGame.id,clientId:lobbyClientId});
         }
         if(isTreasureAuthority()&&!timeExpired)scheduleTreasureNpc();
       }
@@ -1644,7 +1759,7 @@
     const src=`assets/treasure/${treasureGame.mode}.jpeg`;
     if(treasurePlayImage.getAttribute('src')!==src)treasurePlayImage.src=src;
     const id=treasureCurrentPlayerId(),progress=treasureProgressFor(id);
-    const signature=[treasureGame.id,treasureGame.mode,id,progress?.revision||0,(progress?.foundIds||[]).length,progress?.score||0,progress?.done?1:0].join('|');
+    const signature=[treasureGame.id,treasureGame.mode,(treasureGame.targetOrder||[]).join(','),id,progress?.revision||0,(progress?.foundIds||[]).length,progress?.score||0,progress?.done?1:0].join('|');
     // The clock ticks four times per second; rebuild the 25 hit targets only when game state changes.
     if(signature===treasureRenderSignature)return;
     treasureRenderSignature=signature;
@@ -1653,7 +1768,7 @@
     for(let i=0;i<6;i++){
       const itemId=prompts[i],slot=document.createElement('div');
       slot.className='treasure-prompt'+(itemId?'':' is-empty');
-      slot.textContent=itemId?(treasureTargetById(itemId)?.name||''):'';
+      slot.textContent=itemId?(treasureTargetById(itemId)?.name||String(itemId)) : '';
       treasurePromptGrid.appendChild(slot);
     }
     treasureHotspots.innerHTML='';
@@ -1681,13 +1796,50 @@
     treasureGame.revision=(treasureGame.revision||0)+1;syncTreasureProgress(id,p);renderTreasurePlay();
     if(p.done)treasureTimerText.textContent=`已完成！剩餘 ${Math.ceil(p.remainingMs/1000)} 秒｜等待其他玩家`;
   }
+  function clearTreasureProgressRetry(){if(treasureProgressRetryTimer){clearTimeout(treasureProgressRetryTimer);treasureProgressRetryTimer=null;}}
+  function scheduleTreasureProgressRetry(delay=1800){
+    clearTreasureProgressRetry();
+    if(!treasurePendingProgressPayload||treasureGame?.finished)return;
+    treasureProgressRetryTimer=setTimeout(()=>{treasureProgressRetryTimer=null;void transmitTreasureProgress();},delay);
+  }
+  async function transmitTreasureProgress(){
+    const pending=treasurePendingProgressPayload;
+    if(!pending||!treasureGame||treasureGame.finished||pending.gameId!==treasureGame.id)return;
+    if(!onlineGameChannel||onlineGameChannelStatus!=='SUBSCRIBED'){scheduleTreasureProgressRetry(3500);return;}
+    const sent=await sendOnlineBroadcast('treasure-progress',pending);
+    if(treasurePendingProgressPayload?.progress?.revision!==pending.progress.revision)return;
+    treasureProgressRetryAttempt++;
+    if(!sent)setTreasureConnectionStatus('尋寶分數尚未同步，正在重試…','warning');
+    scheduleTreasureProgressRetry(treasureProgressRetryAttempt<=3?1800*treasureProgressRetryAttempt:7000);
+  }
   function syncTreasureProgress(clientId,progress){
     const payload={roomId:onlineGameRoomId,gameId:treasureGame?.id,clientId,progress:cloneTreasure(progress)};
-    if(onlineGameChannel)onlineGameChannel.send({type:'broadcast',event:'treasure-progress',payload}).catch(error=>console.warn('尋寶分數同步失敗',error));if(lobbyIsHost)scheduleTreasurePersist();
+    if(lobbyIsHost){scheduleTreasurePersist();return;}
+    if(onlineGameChannel){treasurePendingProgressPayload=payload;treasureProgressRetryAttempt=0;clearTreasureProgressRetry();void transmitTreasureProgress();}
   }
   function handleTreasureProgress(payload){
-    if(!treasureGame||payload.gameId!==treasureGame.id||!payload.clientId||!payload.progress)return;const old=treasureProgressFor(payload.clientId);if(Number(payload.progress.revision||0)<=Number(old.revision||0))return;
-    treasureGame.playerScores[payload.clientId]=cloneTreasure(payload.progress);treasureGame.revision=(treasureGame.revision||0)+1;if(lobbyIsHost)scheduleTreasurePersist();if(!treasureGame.finished&&payload.clientId===treasureCurrentPlayerId()){renderTreasurePlay();if(payload.progress.done){const frozen=Math.ceil(Math.max(0,Number(payload.progress.remainingMs)||0)/1000);treasureTimerText.textContent=`已完成！剩餘 ${frozen} 秒｜等待其他玩家`;}}
+    if(!treasureGame||payload.gameId!==treasureGame.id||!payload.clientId||!payload.progress)return;
+    const old=treasureProgressFor(payload.clientId),receivedRevision=Number(payload.progress.revision)||0;
+    if(receivedRevision>Number(old.revision||0)){
+      treasureGame.playerScores[payload.clientId]=cloneTreasure(payload.progress);treasureGame.revision=(treasureGame.revision||0)+1;
+      if(lobbyIsHost)scheduleTreasurePersist();
+      if(!treasureGame.finished&&payload.clientId===treasureCurrentPlayerId()){
+        renderTreasurePlay();
+        if(payload.progress.done){const frozen=Math.ceil(Math.max(0,Number(payload.progress.remainingMs)||0)/1000);treasureTimerText.textContent=`已完成！剩餘 ${frozen} 秒｜等待其他玩家`;}
+      }
+    }
+    if(lobbyIsHost)void sendOnlineBroadcast('treasure-progress-ack',{roomId:onlineGameRoomId,gameId:treasureGame.id,clientId:payload.clientId,revision:Math.max(receivedRevision,Number(old.revision)||0)});
+  }
+  function handleTreasureProgressAck(payload){
+    if(!payload||payload.clientId!==lobbyClientId||!treasurePendingProgressPayload||payload.gameId!==treasurePendingProgressPayload.gameId)return;
+    if(Number(payload.revision||0)>=Number(treasurePendingProgressPayload.progress?.revision||0)){
+      treasurePendingProgressPayload=null;treasureProgressRetryAttempt=0;clearTreasureProgressRetry();setTreasureConnectionStatus('', 'success');
+    }
+  }
+  async function publishTreasureSyncState(){
+    if(!lobbyIsHost||!treasureGame||!onlineGameChannel)return;
+    const state=serialiseOnlineState();
+    await sendOnlineBroadcast('treasure-sync-state',{roomId:onlineGameRoomId,gameId:treasureGame.id,game:cloneTreasure(treasureGame),state});
   }
   function scheduleTreasurePersist(){if(!lobbyIsHost||!onlineGameChannel||!treasureGame||treasurePersistTimer)return;treasurePersistTimer=setTimeout(()=>{treasurePersistTimer=null;void publishOnlineState();},650);}
   function scheduleTreasureNpc(){
@@ -1706,7 +1858,7 @@
     if(onlineGameChannel&&snapshot){
       const payload={roomId:onlineGameRoomId,gameId:treasureGame.id,game:cloneTreasure(treasureGame),state:snapshot};
       // Do not await Realtime: a slow or interrupted channel must not keep the result screen locked.
-      Promise.resolve().then(()=>onlineGameChannel?.send({type:'broadcast',event:'treasure-finish',payload})).catch(error=>console.warn('尋寶結算廣播失敗，結果已先顯示於本機',error));
+      void sendOnlineBroadcast('treasure-finish',payload).then(sent=>{if(!sent)setTreasureConnectionStatus('結算已在本機完成，等待多人同步恢復…','warning');});
     }
     if(lobbyIsHost&&onlineGameRoomId&&supabaseClient&&snapshot){
       // Persist independently from Realtime so a stalled broadcast cannot prevent the saved result.
@@ -1739,9 +1891,9 @@
       }
     }finally{treasureFinishBusy=false;}
   }
-  function handleTreasureFinish(payload){if(!treasureGame||payload.gameId!==treasureGame.id)return;if(payload.state)applyOnlineState(payload.state,true);if(payload.game)applyTreasureGameSnapshot(payload.game);treasureFinishBusy=false;showTreasureResults();}
+  function handleTreasureFinish(payload){if(!treasureGame||payload.gameId!==treasureGame.id)return;if(payload.state)applyOnlineState(payload.state,true);if(payload.game)applyTreasureGameSnapshot(payload.game,{allowNewSession:true,senderIsHost:true});treasureFinishBusy=false;showTreasureResults();}
   function showTreasureResults(){
-    if(!treasureGame?.finished)return;busy=true;treasureRuleStage.classList.add('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.remove('is-hidden');treasureResultRows.innerHTML='';
+    if(!treasureGame?.finished)return;clearTreasureProgressRetry();treasurePendingProgressPayload=null;treasureProgressRetryAttempt=0;busy=true;treasureRuleStage.classList.add('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.remove('is-hidden');treasureResultRows.innerHTML='';
     (treasureGame.rankings||[]).forEach(row=>{const item=document.createElement('div');item.className=`treasure-rank-row rank-${row.rank}`;const place=document.createElement('strong');place.textContent=`第 ${row.rank} 名`;const name=document.createElement('span');name.className='treasure-rank-name';name.textContent=row.label;const score=document.createElement('b');score.textContent=`${row.score} 分｜${row.foundCount}/25`;const reward=document.createElement('small');reward.textContent=row.reward;item.append(place,name,score,reward);treasureResultRows.appendChild(item);});
     treasureGameModal.classList.remove('is-hidden');if(treasureClock){clearInterval(treasureClock);treasureClock=null;}if(treasureNpcTimer){clearTimeout(treasureNpcTimer);treasureNpcTimer=null;}
   }

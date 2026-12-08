@@ -986,3 +986,11 @@ button, select { font: inherit; }
   .battle-start-button{position:relative;z-index:82!important;min-height:44px!important;font-size:15px!important;padding:10px 6px!important;}
   .self-status-panel{z-index:42!important;}
 }
+
+
+/* Treasure Realtime diagnostics and recovery status (v50). */
+.treasure-connection-status{display:inline-flex;align-items:center;justify-content:center;max-width:100%;padding:5px 10px;border-radius:999px;font-size:clamp(12px,1.05vw,15px);font-weight:800;line-height:1.35;background:rgba(255,190,84,.18);border:1px solid rgba(255,190,84,.7);color:#ffe3a6;white-space:normal;text-align:center;}
+.treasure-connection-status.is-hidden{display:none!important;}
+.treasure-connection-status.is-warning{background:rgba(255,173,66,.2);border-color:#ffbc65;color:#ffe1b1;}
+.treasure-connection-status.is-success{background:rgba(67,190,126,.18);border-color:#55c98b;color:#c8ffdf;}
+.treasure-sync-placeholder{grid-column:1/-1;display:flex;align-items:center;justify-content:center;min-height:56px;padding:12px;text-align:center;font-size:clamp(16px,1.5vw,22px);font-weight:800;color:#ffe7b8;background:rgba(36,18,18,.78);border:1px solid rgba(255,196,111,.65);border-radius:12px;}
