@@ -191,13 +191,15 @@
           <div id="treasureCountdownOverlay" class="treasure-countdown-overlay is-hidden">3</div>
         </div>
         <p class="treasure-play-tip">底下六個物品提示可以任意順序尋找；點中正確物件即可移除並補上下一個提示。答對 +4 分，點錯 -2 分。</p>
-      </section>
+        <!-- 結算畫面置於遊戲畫面內，結束後直接覆蓋，不再向下堆疊或要求捲動。 -->
       <section id="treasureResultStage" class="treasure-result-stage is-hidden" aria-label="尋寶成績統計">
         <div class="treasure-result-emblem">🏆</div><h2>東找西找｜四位玩家成績</h2>
         <p>同一張圖片、同一組題目，各自計分。獎勵已同步回主遊戲。</p>
         <div id="treasureResultRows" class="treasure-result-rows"></div>
         <button id="treasureContinueButton" class="route-choice-button middle-choice" type="button">返回棋盤，繼續遊戲</button>
       </section>
+      </section>
+
     </div>
   </div>
   <div id="gameOverModal" class="game-over-modal is-hidden" role="dialog" aria-modal="true" aria-labelledby="gameOverTitle">
@@ -212,6 +214,6 @@
       </div>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script>window.FANTASY_SUPABASE_URL="https://lojdabpuzqlbfjymztfq.supabase.co";window.FANTASY_SUPABASE_KEY="sb_publishable_kBWpcIeA2vER83zX8MmPIQ_kt8yddju";</script>
-  <script src="app.js?v=50"></script>
+  <script src="app.js?v=51"></script>
 </body>
 </html>

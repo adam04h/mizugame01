@@ -1667,6 +1667,8 @@
   function showTreasureModal(){
     if(!treasureGameModal)return;
     treasureGameModal.classList.remove('is-hidden');
+    // Re-enable the play surface for a fresh game; the result overlay is hidden until finish.
+    if(treasureCanvas){treasureCanvas.inert=false;treasureCanvas.removeAttribute('aria-hidden');}
     if(treasureUiGameId!==treasureGame?.id){treasureUiGameId=treasureGame?.id;treasureRenderSignature='';treasureRuleStage.classList.remove('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.add('is-hidden');}
     treasurePreloadHitMasks();
     if(!treasureClock)startTreasureClock();
@@ -1893,7 +1895,15 @@
   }
   function handleTreasureFinish(payload){if(!treasureGame||payload.gameId!==treasureGame.id)return;if(payload.state)applyOnlineState(payload.state,true);if(payload.game)applyTreasureGameSnapshot(payload.game,{allowNewSession:true,senderIsHost:true});treasureFinishBusy=false;showTreasureResults();}
   function showTreasureResults(){
-    if(!treasureGame?.finished)return;clearTreasureProgressRetry();treasurePendingProgressPayload=null;treasureProgressRetryAttempt=0;busy=true;treasureRuleStage.classList.add('is-hidden');treasurePlayStage.classList.add('is-hidden');treasureResultStage.classList.remove('is-hidden');treasureResultRows.innerHTML='';
+    if(!treasureGame?.finished)return;
+    clearTreasureProgressRetry();treasurePendingProgressPayload=null;treasureProgressRetryAttempt=0;busy=true;
+    treasureRuleStage.classList.add('is-hidden');
+    // Keep the finished play stage as the overlay's backdrop. The result panel is now
+    // a positioned child of treasurePlayStage, so it covers the game instead of
+    // becoming a second grid row below it (which forced laptop users to scroll).
+    treasurePlayStage.classList.remove('is-hidden');
+    if(treasureCanvas){treasureCanvas.inert=true;treasureCanvas.setAttribute('aria-hidden','true');}
+    treasureResultStage.classList.remove('is-hidden');treasureResultRows.innerHTML='';
     (treasureGame.rankings||[]).forEach(row=>{const item=document.createElement('div');item.className=`treasure-rank-row rank-${row.rank}`;const place=document.createElement('strong');place.textContent=`第 ${row.rank} 名`;const name=document.createElement('span');name.className='treasure-rank-name';name.textContent=row.label;const score=document.createElement('b');score.textContent=`${row.score} 分｜${row.foundCount}/25`;const reward=document.createElement('small');reward.textContent=row.reward;item.append(place,name,score,reward);treasureResultRows.appendChild(item);});
     treasureGameModal.classList.remove('is-hidden');if(treasureClock){clearInterval(treasureClock);treasureClock=null;}if(treasureNpcTimer){clearTimeout(treasureNpcTimer);treasureNpcTimer=null;}
   }
